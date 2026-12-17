@@ -15,6 +15,8 @@
  */
 package io.yupiik.hop.maven.mojo;
 
+import io.yupiik.hop.maven.resolve.ArtifactResolver;
+import io.yupiik.hop.maven.resolve.ArtifactResolver.RootDependency;
 import io.yupiik.hop.maven.resolve.Coordinates;
 import io.yupiik.hop.maven.run.RunBuilder;
 import io.yupiik.hop.maven.run.RunLauncher;
@@ -23,15 +25,20 @@ import io.yupiik.hop.maven.run.RunPluginArchive;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.apache.hop.core.Const;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
+import org.apache.maven.plugins.annotations.ResolutionScope;
 
 /** Assembles a standalone, headless runtime for Apache Hop's command-line runner. */
-@Mojo(name = "build-run", requiresProject = true)
+@Mojo(name = "build-run", requiresProject = true, requiresDependencyResolution = ResolutionScope.RUNTIME)
 public class BuildRunMojo extends BaseHopFileMojo {
     /** Bundle root; only files owned by this goal are replaced on rebuild. */
     @Parameter(
@@ -51,6 +58,10 @@ public class BuildRunMojo extends BaseHopFileMojo {
     /** Selected Hop plugin JAR or ZIP coordinates. Use {@code groupId:artifactId[:extension[:classifier]]:version}. */
     @Parameter
     private List<String> plugins = List.of();
+
+    /** Maven project dependency scopes to import as selected Hop plugins. Empty disables project dependency import. */
+    @Parameter(property = "hop.build-run.projectDependencyScopes")
+    private List<String> projectDependencyScopes = List.of();
 
     /** Additional shared JAR coordinates, including supplements for plugin libraries declared as provided. */
     @Parameter
@@ -79,13 +90,16 @@ public class BuildRunMojo extends BaseHopFileMojo {
                     "grpc,jetty,jersey,batik-,xml-apis-ext,commonmark,commons-vfs2-jackrabbit,maven-,picocli-codegen,rhino,jakarta.xml.ws-api,jediterm-,pty4j,xmlgraphics-commons")
     private List<String> coreExclusions;
 
-    private RunBuilder.Request runRequest(final Path output) throws MojoExecutionException {
+    private RunBuilder.Request runRequest(final Path output, final ArtifactResolver resolver)
+            throws MojoExecutionException {
         final var version = hopVersion == null || hopVersion.isBlank() ? Const.getHopVersion() : hopVersion.trim();
+        final var selectedPlugins = selectedPlugins(resolver);
         return new RunBuilder.Request(
                 output,
                 version,
                 configDirectory == null ? null : configDirectory.toPath(),
-                Coordinates.parseAll(plugins),
+                selectedPlugins.coordinates(),
+                selectedPlugins.exclusions(),
                 Coordinates.parseAll(libraries),
                 Coordinates.parseAll(jdbcDrivers),
                 filesForInference(),
@@ -94,6 +108,56 @@ public class BuildRunMojo extends BaseHopFileMojo {
                 projectHome == null ? null : toPath(projectHome, "projectHome"),
                 coreExclusions);
     }
+
+    private PluginSelection selectedPlugins(final ArtifactResolver resolver) {
+        final var selected = new ArrayList<>(Coordinates.parseAll(plugins));
+        final var exclusions = new LinkedHashMap<Coordinates, Set<String>>();
+        final var scopes = projectDependencyScopes == null
+                ? Set.<String>of()
+                : projectDependencyScopes.stream()
+                        .filter(scope -> scope != null && !scope.isBlank())
+                        .map(String::trim)
+                        .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        if (!scopes.isEmpty() && project != null && project.getDependencies() != null) {
+            final var roots = new ArrayList<RootDependency>();
+            for (final var dependency : project.getDependencies()) {
+                final var scope =
+                        dependency.getScope() == null || dependency.getScope().isBlank()
+                                ? "compile"
+                                : dependency.getScope();
+                if (!scopes.contains(scope)) {
+                    continue;
+                }
+                final var type =
+                        dependency.getType() == null || dependency.getType().isBlank() ? "jar" : dependency.getType();
+                roots.add(new RootDependency(
+                        new Coordinates(
+                                dependency.getGroupId(),
+                                dependency.getArtifactId(),
+                                dependency.getVersion(),
+                                type,
+                                dependency.getClassifier()),
+                        dependency.getExclusions().stream()
+                                .map(exclusion -> exclusion.getGroupId() + ':' + exclusion.getArtifactId())
+                                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)),
+                        scope));
+            }
+            for (final var root : resolver.collectDependencies(roots, scopes, Set.of())) {
+                selected.add(root.coordinates());
+                if (!root.exclusions().isEmpty()) {
+                    exclusions.merge(root.coordinates(), root.exclusions(), (first, second) -> {
+                        final var merged = new LinkedHashSet<String>();
+                        merged.addAll(first);
+                        merged.addAll(second);
+                        return Set.copyOf(merged);
+                    });
+                }
+            }
+        }
+        return new PluginSelection(List.copyOf(new LinkedHashSet<>(selected)), Map.copyOf(exclusions));
+    }
+
+    private record PluginSelection(List<Coordinates> coordinates, Map<Coordinates, Set<String>> exclusions) {}
 
     List<Path> filesForInference() throws MojoExecutionException {
         final var files = new LinkedHashSet<Path>();
@@ -111,21 +175,17 @@ public class BuildRunMojo extends BaseHopFileMojo {
         return List.copyOf(files);
     }
 
-    private RunBuilder newRunBuilder() {
+    private RunBuilder newRunBuilder(final ArtifactResolver resolver) {
         return new RunBuilder(
-                newResolver(),
-                new RunPluginArchive(),
-                new RunLauncher(),
-                new RunOutput(),
-                getLog()::debug,
-                getLog()::warn);
+                resolver, new RunPluginArchive(), new RunLauncher(), new RunOutput(), getLog()::debug, getLog()::warn);
     }
 
     @Override
     public void execute() throws MojoExecutionException {
         try {
-            final var request = runRequest(outputDirectory.toPath());
-            newRunBuilder().build(request);
+            final var resolver = newResolver();
+            final var request = runRequest(outputDirectory.toPath(), resolver);
+            newRunBuilder(resolver).build(request);
             getLog().info("Built Hop " + request.hopVersion() + " runtime in " + outputDirectory);
         } catch (final IOException | RuntimeException e) {
             throw new MojoExecutionException("Unable to build Hop runtime: " + e.getMessage(), e);
