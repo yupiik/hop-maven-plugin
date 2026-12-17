@@ -154,6 +154,56 @@ class ArtifactResolverTest {
     }
 
     @Test
+    void collectsPomCatalogueDependenciesWithSelectedScopesAndInheritedExclusions() throws IOException {
+        final var root = Coordinates.of("test:root:pom:1");
+        final var nested = Coordinates.of("test:nested:pom:1");
+        final var plugin = Coordinates.of("test:plugin:1");
+        final var directExcluded = Coordinates.of("test:direct-excluded:1");
+        pom(
+                root,
+                "<packaging>pom</packaging><dependencies>" + dependency(nested, "<type>pom</type>")
+                        + dependency(directExcluded, "")
+                        + dependency(Coordinates.of("test:provided:1"), "<scope>provided</scope>")
+                        + "</dependencies>");
+        pom(
+                nested,
+                "<packaging>pom</packaging><dependencies>"
+                        + dependency(
+                                plugin,
+                                "<exclusions><exclusion><groupId>test</groupId><artifactId>plugin-excluded</artifactId>"
+                                        + "</exclusion></exclusions>")
+                        + dependency(Coordinates.of("test:nested-excluded:1"), "")
+                        + "</dependencies>");
+        pom(plugin, "");
+        pom(directExcluded, "");
+        pom(Coordinates.of("test:nested-excluded:1"), "");
+        pom(Coordinates.of("test:provided:1"), "");
+
+        final var resolver = resolver(
+                false, repository("fixture", tmp.resolve("remote").toUri().toString()));
+
+        final var dependencies = resolver.collectDependencies(
+                List.of(new ArtifactResolver.RootDependency(
+                        root, Set.of("test:direct-excluded", "test:nested-excluded", "org.apache.hop:hop-core"))),
+                Set.of("compile", "runtime"),
+                Set.of());
+
+        assertEquals(
+                List.of(plugin.coordinates()),
+                dependencies.stream()
+                        .map(ArtifactResolver.RootDependency::coordinates)
+                        .map(Coordinates::coordinates)
+                        .toList());
+        assertEquals(
+                Set.of(
+                        "test:direct-excluded",
+                        "test:nested-excluded",
+                        "org.apache.hop:hop-core",
+                        "test:plugin-excluded"),
+                dependencies.getFirst().exclusions());
+    }
+
+    @Test
     void onlyTreatsMissingZipsAsAbsent() throws IOException {
         final var remote = repository("fixture", tmp.resolve("remote").toUri().toString());
         final var existing = Coordinates.of("test:distribution:zip:client:1");

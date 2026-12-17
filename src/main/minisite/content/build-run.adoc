@@ -62,6 +62,10 @@ The filters apply to the directory scan, not to files explicitly listed in `hopF
 Artifact coordinates use `groupId:artifactId[:extension[:classifier]]:version`.
 For inferred Hop plugins, the goal prefers a published ZIP and falls back to the JAR when that ZIP is absent.
 Supported ZIPs are Hop plugin assemblies and plugin ZIPs with a `hop-plugin-manifest/1` manifest; client ZIPs are not plugins.
+Set `projectDependencyScopes` to import dependencies from the current Maven project as selected plugin roots.
+The default is empty, so no project dependency is imported unless this list is configured.
+For example, `compile` plus `runtime` matches a runtime assembly use case while ignoring direct `provided` project dependencies.
+POM dependencies in the selected scopes are treated as catalogues: Maven Resolver expands their selected dependency tree, applies Maven exclusions, and keeps the effective exclusions on each produced plugin root.
 Use `libraries` to add shared runtime JARs, including any plugin dependencies marked `provided` that the goal cannot infer from the plugin assembly.
 The goal resolves a compile/runtime JAR closure, not individual classes, and reports incompatible Hop versions or identifiable conflicts in the shared classpath.
 

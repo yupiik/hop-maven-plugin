@@ -18,6 +18,7 @@ package io.yupiik.hop.maven.resolve;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,6 +32,7 @@ import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.collection.CollectRequest;
 import org.eclipse.aether.collection.DependencyCollectionContext;
+import org.eclipse.aether.collection.DependencyCollectionException;
 import org.eclipse.aether.collection.DependencySelector;
 import org.eclipse.aether.graph.Dependency;
 import org.eclipse.aether.graph.DependencyNode;
@@ -274,6 +276,104 @@ public class ArtifactResolver {
     }
 
     public record RuntimeResolution(List<Artifact> artifacts, List<HopVersionConflict> hopVersionConflicts) {}
+
+    /** A selected dependency root, keeping its declared exclusions. */
+    public record RootDependency(Coordinates coordinates, Set<String> exclusions, String scope) {
+        public RootDependency(final Coordinates coordinates, final Set<String> exclusions) {
+            this(coordinates, exclusions, "compile");
+        }
+    }
+
+    /**
+     * Collect plugin roots from an artifact dependency tree, preserving the effective Maven exclusions inherited by each root.
+     */
+    public List<RootDependency> collectDependencies(
+            final List<RootDependency> roots, final Set<String> scopes, final Set<String> excludedScopes) {
+        if (roots == null || roots.isEmpty()) {
+            return List.of();
+        }
+        final var requestedScopes = scopes == null || scopes.isEmpty() ? RUNTIME_SCOPES : Set.copyOf(scopes);
+        final var collect = new CollectRequest()
+                .setDependencies(roots.stream()
+                        .map(root -> new Dependency(
+                                root.coordinates().toArtifact("jar", ""),
+                                root.scope() == null || root.scope().isBlank() ? "compile" : root.scope(),
+                                false,
+                                root.exclusions().stream()
+                                        .filter(it -> it.contains(":"))
+                                        .map(ArtifactResolver::runtimeExclusion)
+                                        .toList()))
+                        .toList())
+                .setRepositories(repositories);
+        final var selection =
+                new DependencySelection(requestedScopes, excludedScopes == null ? Set.of() : excludedScopes);
+        final var collectSession = new AbstractForwardingRepositorySystemSession() {
+            @Override
+            protected RepositorySystemSession getSession() {
+                return session;
+            }
+
+            @Override
+            public DependencySelector getDependencySelector() {
+                return AndDependencySelector.newInstance(
+                        session.getDependencySelector(), new ScopeDependencySelector(requestedScopes, excludedScopes));
+            }
+        };
+        try {
+            collectDependencies(
+                    system.collectDependencies(collectSession, collect).getRoot(), selection, new LinkedHashSet<>());
+            return List.copyOf(selection.dependencies);
+        } catch (final DependencyCollectionException e) {
+            throw new IllegalStateException("Unable to collect dependencies of " + roots + ": " + e.getMessage(), e);
+        }
+    }
+
+    private void collectDependencies(
+            final DependencyNode node, final DependencySelection selection, final Set<String> inheritedExclusions) {
+        final var dependency = node.getDependency();
+        final var ownExclusions = new LinkedHashSet<>(inheritedExclusions);
+        if (dependency != null) {
+            dependency.getExclusions().stream()
+                    .map(exclusion -> exclusion.getGroupId() + ':' + exclusion.getArtifactId())
+                    .forEach(ownExclusions::add);
+            if (!selection.selected(dependency)) {
+                return;
+            }
+            if (node.getArtifact() != null) {
+                final var artifact = node.getArtifact();
+                final var coordinates = new Coordinates(
+                        artifact.getGroupId(),
+                        artifact.getArtifactId(),
+                        artifact.getVersion(),
+                        artifact.getExtension(),
+                        artifact.getClassifier());
+                if (!"pom".equals(coordinates.type())) {
+                    selection.dependencies.add(
+                            new RootDependency(coordinates, Set.copyOf(ownExclusions), dependency.getScope()));
+                    return;
+                }
+            }
+        }
+        for (final var child : node.getChildren()) {
+            collectDependencies(child, selection, ownExclusions);
+        }
+    }
+
+    private static final class DependencySelection {
+        private final Set<String> scopes;
+        private final Set<String> excludedScopes;
+        private final List<RootDependency> dependencies = new ArrayList<>();
+
+        private DependencySelection(final Set<String> scopes, final Set<String> excludedScopes) {
+            this.scopes = scopes;
+            this.excludedScopes = excludedScopes;
+        }
+
+        private boolean selected(final Dependency dependency) {
+            final var scope = dependency.getScope();
+            return scopes.contains(scope) && !excludedScopes.contains(scope);
+        }
+    }
 
     /** The omitted artifact (not downloaded for diagnostics) and the version that won mediation. */
     public record HopVersionConflict(Artifact omitted, Artifact selected) {}

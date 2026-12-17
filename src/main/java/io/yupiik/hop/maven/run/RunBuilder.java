@@ -81,6 +81,7 @@ public class RunBuilder {
             String hopVersion,
             Path configDirectory,
             List<Coordinates> plugins,
+            Map<Coordinates, Set<String>> pluginExclusions,
             List<Coordinates> libraries,
             List<Coordinates> jdbcDrivers,
             List<Path> hopFiles,
@@ -88,6 +89,33 @@ public class RunBuilder {
             Map<String, String> actionMappings,
             Path projectHome,
             List<String> coreExclusions) {
+        public Request(
+                final Path outputDirectory,
+                final String hopVersion,
+                final Path configDirectory,
+                final List<Coordinates> plugins,
+                final List<Coordinates> libraries,
+                final List<Coordinates> jdbcDrivers,
+                final List<Path> hopFiles,
+                final Map<String, String> transformMappings,
+                final Map<String, String> actionMappings,
+                final Path projectHome,
+                final List<String> coreExclusions) {
+            this(
+                    outputDirectory,
+                    hopVersion,
+                    configDirectory,
+                    plugins,
+                    Map.of(),
+                    libraries,
+                    jdbcDrivers,
+                    hopFiles,
+                    transformMappings,
+                    actionMappings,
+                    projectHome,
+                    coreExclusions);
+        }
+
         public Request(
                 final Path outputDirectory,
                 final String hopVersion,
@@ -160,7 +188,12 @@ public class RunBuilder {
             if (plugin.archive() != null) {
                 archives.install(plugin.archive(), stage, plugin.coordinates());
             } else {
-                stageJarPlugin(plugin.coordinates(), stage, shared, version);
+                stageJarPlugin(
+                        plugin.coordinates(),
+                        request.pluginExclusions().getOrDefault(plugin.coordinates(), Set.of()),
+                        stage,
+                        shared,
+                        version);
             }
         }
         // Keep Maven's classpath order; append the assembly-provided libraries deterministically.
@@ -176,14 +209,21 @@ public class RunBuilder {
     }
 
     private void stageJarPlugin(
-            final Coordinates plugin, final Path stage, final Map<ArtifactKey, Artifact> shared, final String version)
+            final Coordinates plugin,
+            final Set<String> exclusions,
+            final Path stage,
+            final Map<ArtifactKey, Artifact> shared,
+            final String version)
             throws IOException {
         final var category = HOP.equals(plugin.groupId()) && plugin.artifactId().startsWith("hop-transform-")
                 ? "transforms"
                 : HOP.equals(plugin.groupId()) && plugin.artifactId().startsWith("hop-action-") ? "actions" : "other";
         final var home = PLUGINS.resolve(category).resolve(artifacts.safeName(plugin.artifactId()));
         boolean found = false;
-        for (final var artifact : runtime(List.of(plugin), version)) {
+        final var pluginExclusions = exclusions == null || exclusions.isEmpty()
+                ? Map.<Coordinates, Set<String>>of()
+                : Map.of(plugin, exclusions);
+        for (final var artifact : runtime(List.of(plugin), version, pluginExclusions)) {
             if (ArtifactKey.of(artifact).equals(ArtifactKey.of(plugin))) {
                 if (alreadyShared(shared, artifact)) {
                     throw new IllegalArgumentException("Configure " + plugin + " as a plugin, not as a shared library");
