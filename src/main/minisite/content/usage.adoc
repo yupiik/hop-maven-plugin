@@ -212,9 +212,12 @@ version from `versionUrl` (defaults to the Apache downloads) and, from the `base
 </execution>
 ----
 
-The zip is written to `target/<finalName>.zip` and attached to the build by default; override the
-classifier with `classifier` and disable packaging or attachment with `packageDistribution`/`attach`.
-A later goal in the same reactor can reference it as a distribution.
+By default, the build writes `target/<finalName>.zip` and attaches it to the Maven project.
+Set `-Dhop.build.packagingTypes=tar.gz` for only `tar.gz`, or `-Dhop.build.packagingTypes=zip,tar.gz` for both archives.
+For either build goal, the equivalent XML is `<packagingTypes><packagingType>zip</packagingType><packagingType>tar.gz</packagingType></packagingTypes>`.
+Use `zipFile` to change the ZIP path; the tar.gz path replaces a trailing `.zip` or appends `.tar.gz` if there is no `.zip` suffix.
+Override the attachment classifier with `classifier` and disable packaging or attachment with `packageDistribution` or `attach`, respectively.
+The `run`, `encrypt`, `gui`, and `server` goals still require ZIP when consuming a packaged distribution.
 
 To use a local Hop client ZIP instead of downloading it, set `versionUrl` to an absolute, hostless `file://` URI, for example `<versionUrl>file:///opt/hop/Apache%20Hop.zip</versionUrl>`.
 Percent-encode spaces as `%20`; query strings and fragments are not supported.

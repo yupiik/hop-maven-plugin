@@ -88,7 +88,7 @@ class BuildMojoLocalDistributionTest {
         assertEquals(resolver.resolveLocalOnly(explicit), mojo.resolveDistributionZip(buildDir));
     }
 
-    private void configureResolver(final BuildMojo mojo) {
+    private void configureResolver(final BaseHopDistributionMojo mojo) {
         final var locator = MavenRepositorySystemUtils.newServiceLocator();
         locator.addService(RepositoryConnectorFactory.class, BasicRepositoryConnectorFactory.class);
         locator.addService(TransporterFactory.class, FileTransporterFactory.class);

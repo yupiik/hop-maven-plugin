@@ -21,6 +21,7 @@ import static java.nio.file.StandardOpenOption.CREATE;
 import static java.nio.file.StandardOpenOption.TRUNCATE_EXISTING;
 import static java.nio.file.StandardOpenOption.WRITE;
 
+import io.yupiik.hop.maven.distribution.ShellScripts;
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -71,10 +72,7 @@ public final class RunLauncher {
                 bin.resolve("main-class"), MAIN_CLASS + "\n", NOFOLLOW_LINKS, CREATE, TRUNCATE_EXISTING, WRITE);
         final var script = bin.resolve(SCRIPT);
         copyResource(SCRIPT, script);
-        if (!script.toFile().setExecutable(true, false)
-                && Files.getFileStore(script).supportsFileAttributeView("posix")) {
-            throw new IOException("Could not make launcher executable: " + script);
-        }
+        ShellScripts.makeExecutable(script);
     }
 
     /** Seeds {@code stage/conf} and merges the contents of the optional config directory over it. */

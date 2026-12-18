@@ -207,7 +207,7 @@ class BuildMojoProxyTest {
         mojo.versionUrl = "http://distribution.invalid/apache-hop-client.zip";
         mojo.cacheDistribution = false;
         mojo.downloadTimeoutMinutes = 1;
-        final var field = BuildMojo.class.getDeclaredField("settingsDecrypter");
+        final var field = BaseHopDistributionMojo.class.getDeclaredField("settingsDecrypter");
         field.setAccessible(true);
         field.set(mojo, decrypter);
         return mojo;

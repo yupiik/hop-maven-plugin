@@ -15,10 +15,14 @@
  */
 package io.yupiik.hop.maven.distribution;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import io.yupiik.hop.maven.distribution.ArchivePackager.Format;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,7 +40,7 @@ class ZipPackagerTest {
         Files.writeString(source.resolve("hop-run.sh"), "#! /bin/bash");
 
         final var zip = tmp.resolve("out.zip");
-        ZipPackager.zip(source, zip, source.getFileName().toString());
+        ArchivePackager.pack(source, zip, source.getFileName().toString(), Format.ZIP);
 
         try (final var archive = new ZipFile(zip.toFile())) {
             boolean root = false, lib = false, script = false;
@@ -60,12 +64,33 @@ class ZipPackagerTest {
     }
 
     @Test
+    void storesUnixPermissionsInZipEntries() throws Exception {
+        assumeTrue(Files.getFileStore(tmp).supportsFileAttributeView("posix"));
+        final var source = Files.createDirectory(tmp.resolve("modes"));
+        final var launcher = Files.writeString(source.resolve("hop-run.sh"), "#!/bin/sh\nexit 0\n");
+        final var data = Files.writeString(source.resolve("settings.txt"), "data");
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwxr-x---"));
+        Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("rw-r--r--"));
+
+        final var zip = tmp.resolve("modes.zip");
+        ArchivePackager.pack(source, zip, "hop", Format.ZIP);
+
+        // SecureUnzip adds execute bits to .sh files itself, so inspect the ZIP metadata instead.
+        try (final var archive = org.apache.commons.compress.archivers.zip.ZipFile.builder()
+                .setPath(zip)
+                .get()) {
+            assertEquals(0100750, archive.getEntry("hop/hop-run.sh").getUnixMode());
+            assertEquals(0100644, archive.getEntry("hop/settings.txt").getUnixMode());
+        }
+    }
+
+    @Test
     void packagesWithoutRootWhenNameBlank() throws Exception {
         final var source = tmp.resolve("flat");
         Files.createDirectories(source);
         Files.writeString(source.resolve("a.txt"), "a");
         final var zip = tmp.resolve("flat.zip");
-        ZipPackager.zip(source, zip, "");
+        ArchivePackager.pack(source, zip, "", Format.ZIP);
 
         try (final var archive = new ZipFile(zip.toFile())) {
             var found = false;

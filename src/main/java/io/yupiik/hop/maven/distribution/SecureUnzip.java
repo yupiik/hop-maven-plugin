@@ -24,8 +24,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * Traversal-safe zip extraction using only the JDK ({@link ZipFile} / {@link ZipEntry}), so the
- * plugin does not need commons-compress.
+ * Traversal-safe zip extraction using the JDK ({@link ZipFile} / {@link ZipEntry}).
  * <p>
  * Every entry is canonicalized against the target directory and rejected when it would escape it
  * (absolute paths, {@code ..}, drive letters, symbolic-link or symlink-like prefixes), preventing a
@@ -93,9 +92,7 @@ public final class SecureUnzip {
         try (final InputStream in = archive.getInputStream(entry)) {
             Files.copy(in, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
-        if (name.endsWith(".sh")) {
-            setExecutable(dest);
-        }
+        ShellScripts.makeExecutable(dest);
         count[0]++;
     }
 
@@ -108,14 +105,6 @@ public final class SecureUnzip {
             throw new IOException("Zip entry escapes the destination directory: " + name);
         }
         return resolved;
-    }
-
-    private static void setExecutable(final Path file) {
-        try {
-            file.toFile().setExecutable(true, false);
-        } catch (final RuntimeException ignored) {
-            // best effort
-        }
     }
 
     /**

@@ -43,7 +43,10 @@ class SecureUnzipTest {
         assertTrue(Files.isRegularFile(target.resolve("lib/core/x.jar")), "root folder must be stripped");
         assertTrue(Files.isRegularFile(target.resolve("bin/run.sh")));
         assertTrue(Files.isRegularFile(target.resolve("config/project-config.json")));
-        assertTrue(target.resolve("bin/run.sh").toFile().canExecute(), ".sh must be executable");
+        if (Files.getFileStore(target).supportsFileAttributeView("posix")) {
+            assertTrue(Files.isExecutable(target.resolve("bin/run.sh")), ".sh must be executable");
+            assertFalse(Files.isExecutable(target.resolve("lib/core/x.jar")), "non-scripts must not become executable");
+        }
     }
 
     @Test

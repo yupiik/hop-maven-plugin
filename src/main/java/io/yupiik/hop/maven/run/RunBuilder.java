@@ -15,9 +15,8 @@
  */
 package io.yupiik.hop.maven.run;
 
-import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
-
-import io.yupiik.hop.maven.distribution.ZipPackager;
+import io.yupiik.hop.maven.distribution.ArchivePackager;
+import io.yupiik.hop.maven.distribution.ArchivePackager.Format;
 import io.yupiik.hop.maven.plugin.HopPluginArtifactMapper;
 import io.yupiik.hop.maven.resolve.ArtifactResolver;
 import io.yupiik.hop.maven.resolve.Coordinates;
@@ -145,11 +144,11 @@ public class RunBuilder {
     }
 
     public void build(final Request request) throws IOException {
-        build(request, null);
+        build(request, Map.of());
     }
 
     /** Publishes the runner and optionally archives only the newly assembled bundle. */
-    public void build(final Request request, final Path archive) throws IOException {
+    public void build(final Request request, final Map<Format, Path> archives) throws IOException {
         final var version = request.hopVersion();
         artifacts.requireConcreteVersion(version);
         final var output = request.outputDirectory().toAbsolutePath().normalize();
@@ -157,31 +156,30 @@ public class RunBuilder {
         if (parent == null) {
             throw new IllegalArgumentException("Cannot use a filesystem root as the Hop runtime output");
         }
-        final var zip = archive == null ? null : archive.toAbsolutePath().normalize();
-        if (zip != null && (zip.startsWith(output) || zip.getParent() == null)) {
-            throw new IOException("Runner ZIP must be a file outside the runtime directory: " + zip);
+        final var targets = new LinkedHashMap<Format, Path>();
+        for (final var archive : archives.entrySet()) {
+            final var target = archive.getValue().toAbsolutePath().normalize();
+            if (target.startsWith(output) || target.getParent() == null) {
+                throw new IOException("Runner archive must be a file outside the runtime directory: " + target);
+            }
+            targets.put(archive.getKey(), target);
         }
         Files.createDirectories(parent);
         try (var staging = new Staging(Files.createTempDirectory(parent, ".hop-build-run-"))) {
             assemble(request, staging.path());
             publisher.publish(staging.path(), output);
-            if (zip != null) {
-                packageRunner(staging.path(), output, zip);
+            if (!targets.isEmpty()) {
+                final var runtime = output.toRealPath();
+                for (final var archive : targets.values()) {
+                    if (Files.createDirectories(archive.getParent())
+                            .toRealPath()
+                            .startsWith(runtime)) {
+                        throw new IOException(
+                                "Runner archive must be a file outside the runtime directory: " + archive);
+                    }
+                }
+                ArchivePackager.packAll(staging.path(), "", targets);
             }
-        }
-    }
-
-    private static void packageRunner(final Path staging, final Path output, final Path zip) throws IOException {
-        final var directory = Files.createDirectories(zip.getParent()).toRealPath();
-        if (directory.startsWith(output.toRealPath())) {
-            throw new IOException("Runner ZIP must be a file outside the runtime directory: " + zip);
-        }
-        final var temporary = Files.createTempFile(directory, ".hop-build-run-", ".zip");
-        try {
-            ZipPackager.zip(staging, temporary, "");
-            Files.move(temporary, directory.resolve(zip.getFileName()), REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temporary);
         }
     }
 
