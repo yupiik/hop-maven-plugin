@@ -26,9 +26,18 @@ xref:mojo/build.adoc[hop:build] - downloads or resolves a Hop client zip, unzips
 with JDBC drivers, libs, javaagents, custom transforms, marketplace plugins and jar overrides,
 merges a `baseDirectory` on top, then applies a final `customizations` block (file deletions then
 dependency additions) and packages the result as a zip (optionally attached to the build).
+Set `projectDependencyScopes` to install dependencies from the current Maven project as Hop plugins alongside explicitly configured `plugins`.
+The list is empty by default; for example, use `-Dhop.build.projectDependencyScopes=compile,runtime` to select compile and runtime dependencies.
+Selected POM dependencies act as plugin catalogues, and Maven exclusions are preserved when resolving plugin dependencies.
+If a plugin is both imported and explicitly configured, the explicit installation options are used.
+
 
 xref:mojo/build-run.adoc[hop:build-run] - assembles a standalone headless HopRun bundle from Maven artifacts without the full Hop client.
 See xref:build-run.adoc[Build a standalone runner] for layout and deployment examples.
+
+Both goals accept `drivers` or `jdbcDrivers` for JDBC drivers and `libs` or `libraries` for shared libraries.
+Both also accept `packageDistribution`, `zipFile`, `attach`, and `classifier`; packaging is enabled by default for `build` and opt-in for `build-run`.
+
 == Execute a pipeline or workflow
 
 xref:mojo/run.adoc[hop:run] - resolves a distribution, merges the Hop project home (default

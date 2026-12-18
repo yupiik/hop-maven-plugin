@@ -175,8 +175,17 @@ public class ArtifactResolver {
      * @param coordinates the root {@code groupId:artifactId:version[:type[:classifier]]} coordinates.
      */
     public List<Path> resolveWithDependencies(final Coordinates coordinates) {
+        return resolveWithDependencies(coordinates, Set.of());
+    }
+
+    /** Resolve a plugin with exclusions declared on its dependency path in the project POM. */
+    public List<Path> resolveWithDependencies(final Coordinates coordinates, final Set<String> exclusions) {
         final var root = coordinates.toArtifact("jar", "");
-        final var dependency = new Dependency(root, "compile");
+        final var dependency = new Dependency(
+                root,
+                "compile",
+                false,
+                exclusions.stream().map(ArtifactResolver::runtimeExclusion).toList());
         try {
             final var collect = new CollectRequest(dependency, repositories);
             final var request = new DependencyRequest(collect, null);

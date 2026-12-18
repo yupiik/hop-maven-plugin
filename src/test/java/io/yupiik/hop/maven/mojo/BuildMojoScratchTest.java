@@ -21,15 +21,20 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.yupiik.hop.maven.resolve.ArtifactResolver;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.ZipFile;
 import org.apache.maven.model.Build;
+import org.apache.maven.model.Dependency;
+import org.apache.maven.model.Exclusion;
 import org.apache.maven.model.Model;
 import org.apache.maven.plugin.logging.Log;
 import org.apache.maven.project.MavenProject;
+import org.apache.maven.project.MavenProjectHelper;
 import org.apache.maven.repository.internal.MavenRepositorySystemUtils;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.connector.basic.BasicRepositoryConnectorFactory;
@@ -117,6 +122,122 @@ class BuildMojoScratchTest {
         assertFalse(Files.exists(hop.resolve("hop-run.sh")), "no base launcher must exist in scratch mode");
         assertFalse(Files.isDirectory(hop.resolve("lib/core")), "no base lib/core must exist in scratch mode");
         assertFalse(Files.isDirectory(hop.resolve("licenses")), "no base licenses must exist in scratch mode");
+    }
+
+    @Test
+    void importsSelectedProjectPluginsAndKeepsPomExclusions() throws Exception {
+        final var repoDir = tmp.resolve("repo");
+        final var direct = "hop-transform-direct";
+        final var catalogued = "hop-transform-catalogued";
+        buildPluginJar(repoDir, direct);
+        buildPluginJar(repoDir, catalogued, "kept", "excluded");
+        buildPluginJar(repoDir, "kept");
+        buildPluginJar(repoDir, "excluded");
+        writePom(repoDir, "catalogue", "pom", catalogued);
+
+        final var catalog = projectDependency("catalogue", "pom", "runtime");
+        final var exclusion = new Exclusion();
+        exclusion.setGroupId(GROUP);
+        exclusion.setArtifactId("excluded");
+        catalog.addExclusion(exclusion);
+        final var model = new Model();
+        model.addDependency(projectDependency(direct, "jar", null));
+        model.addDependency(catalog);
+        model.addDependency(projectDependency("not-in-repository", "jar", "test"));
+        final var resolver = newResolver(repoDir);
+        final var mojo = new BuildMojo() {
+            @java.lang.Override
+            protected ArtifactResolver newResolver() {
+                return resolver;
+            }
+        };
+        mojo.project = new MavenProject(model);
+        mojo.workdir = tmp.toFile();
+        mojo.versionUrl = "scratch";
+        mojo.hopFolder = tmp.resolve("without-imports").toFile();
+        assertFalse(Files.exists(mojo.assembleDistribution().resolve("plugins")), "imports must be opt-in");
+
+        mojo.hopFolder = tmp.resolve("with-imports").toFile();
+        mojo.projectDependencyScopes = List.of("compile", "runtime");
+        mojo.plugins = List.of(GROUP + ':' + catalogued + ':' + VERSION + "?output=custom/plugin.jar");
+        final var hop = mojo.assembleDistribution();
+        assertTrue(Files.isRegularFile(
+                hop.resolve("plugins/transforms/" + direct + '/' + direct + '-' + VERSION + ".jar")));
+        assertTrue(Files.isRegularFile(hop.resolve("custom/plugin.jar")));
+        assertTrue(Files.isRegularFile(hop.resolve("custom/lib/kept-" + VERSION + ".jar")));
+        assertFalse(Files.exists(hop.resolve("custom/lib/excluded-" + VERSION + ".jar")));
+        assertFalse(Files.exists(hop.resolve("plugins/transforms/" + catalogued)), "do not install the plugin twice");
+    }
+
+    private static Dependency projectDependency(final String artifactId, final String type, final String scope) {
+        final var dependency = new Dependency();
+        dependency.setGroupId(GROUP);
+        dependency.setArtifactId(artifactId);
+        dependency.setVersion(VERSION);
+        dependency.setType(type);
+        dependency.setScope(scope);
+        return dependency;
+    }
+
+    @Test
+    void packagesAndAttachesTheRunnerOnlyWhenEnabled() throws Exception {
+        final var repoDir = tmp.resolve("repo");
+        buildPluginJar(repoDir, "hop-core");
+        buildPluginJar(repoDir, "hop-engine");
+        final var resolver = newResolver(repoDir);
+        final var mojo = new BuildRunMojo() {
+            @Override
+            protected ArtifactResolver newResolver() {
+                return resolver;
+            }
+        };
+        mojo.project = new MavenProject(new Model());
+        final var output = Files.createDirectories(tmp.resolve("runner"));
+        final var zip = tmp.resolve("archives/runner.zip");
+        final var foreign = Files.writeString(output.resolve("local-notes.txt"), "not part of the runner");
+        final var attachments = new ArrayList<List<Object>>();
+        final var projectHelper = Proxy.newProxyInstance(
+                MavenProjectHelper.class.getClassLoader(),
+                new Class<?>[] {MavenProjectHelper.class},
+                (proxy, method, args) -> {
+                    assertEquals("attachArtifact", method.getName());
+                    attachments.add(List.of(args));
+                    return null;
+                });
+        setRunnerParameter(mojo, "projectHelper", projectHelper);
+        setRunnerParameter(mojo, "outputDirectory", output.toFile());
+        setRunnerParameter(mojo, "hopVersion", VERSION);
+        setRunnerParameter(mojo, "zipFile", zip.toFile());
+        setRunnerParameter(mojo, "classifier", "headless");
+        setRunnerParameter(mojo, "attach", true);
+
+        mojo.execute();
+        assertTrue(Files.isRegularFile(output.resolve("bin/launch.sh")));
+        assertFalse(Files.exists(zip));
+        assertTrue(attachments.isEmpty());
+
+        setRunnerParameter(mojo, "packageDistribution", true);
+        setRunnerParameter(mojo, "attach", false);
+        mojo.execute();
+        try (final var archive = new ZipFile(zip.toFile())) {
+            assertNotNull(archive.getEntry("bin/launch.sh"));
+            assertNotNull(archive.getEntry("conf/hop-config.json"));
+            assertNotNull(archive.getEntry("lib/core/hop-engine-" + VERSION + ".jar"));
+            assertFalse(archive.stream().anyMatch(entry -> entry.getName().endsWith("local-notes.txt")));
+        }
+        assertTrue(Files.exists(foreign));
+        assertTrue(attachments.isEmpty());
+
+        setRunnerParameter(mojo, "attach", true);
+        mojo.execute();
+        assertEquals(List.of(List.of(mojo.project, "zip", "headless", zip.toFile())), attachments);
+    }
+
+    private static void setRunnerParameter(final BuildRunMojo mojo, final String name, final Object value)
+            throws ReflectiveOperationException {
+        final var field = BuildRunMojo.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(mojo, value);
     }
 
     @Test
@@ -405,11 +526,32 @@ class BuildMojoScratchTest {
         assertEquals("{\"name\":\"sample\"}", Files.readString(repositories.resolve("project-config.json")));
     }
 
-    private static void buildPluginJar(final Path repoDir, final String artifactId) throws Exception {
+    private static void buildPluginJar(final Path repoDir, final String artifactId, final String... dependencies)
+            throws Exception {
+        final var versionedDir = writePom(repoDir, artifactId, "jar", dependencies);
+        final var jarFile = versionedDir.resolve(artifactId + "-" + VERSION + ".jar");
+        try (final var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(jarFile))) {
+            out.putNextEntry(new java.util.zip.ZipEntry("META-INF/MANIFEST.MF"));
+            out.write("Manifest-Version: 1.0\n".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+            out.putNextEntry(new java.util.zip.ZipEntry("content.txt"));
+            out.write(("content-" + artifactId).getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+    }
+
+    private static Path writePom(
+            final Path repoDir, final String artifactId, final String packaging, final String... dependencies)
+            throws Exception {
         final var versionedDir =
                 repoDir.resolve(GROUP.replace('.', '/')).resolve(artifactId).resolve(VERSION);
         Files.createDirectories(versionedDir);
-        final var jarFile = versionedDir.resolve(artifactId + "-" + VERSION + ".jar");
+        final var entries = new StringBuilder();
+        for (final var dependency : dependencies) {
+            entries.append("""
+                    <dependency><groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version></dependency>
+                    """.formatted(GROUP, dependency, VERSION));
+        }
         Files.writeString(
                 versionedDir.resolve(artifactId + "-" + VERSION + ".pom"),
                 """
@@ -419,17 +561,12 @@ class BuildMojoScratchTest {
                   <groupId>%s</groupId>
                   <artifactId>%s</artifactId>
                   <version>%s</version>
+                  <packaging>%s</packaging>
+                  <dependencies>%s</dependencies>
                 </project>
-                """.formatted(GROUP, artifactId, VERSION),
+                """.formatted(GROUP, artifactId, VERSION, packaging, entries),
                 StandardCharsets.UTF_8);
-        try (final var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(jarFile))) {
-            out.putNextEntry(new java.util.zip.ZipEntry("META-INF/MANIFEST.MF"));
-            out.write("Manifest-Version: 1.0\n".getBytes(StandardCharsets.UTF_8));
-            out.closeEntry();
-            out.putNextEntry(new java.util.zip.ZipEntry("content.txt"));
-            out.write(("content-" + artifactId).getBytes(StandardCharsets.UTF_8));
-            out.closeEntry();
-        }
+        return versionedDir;
     }
 
     private static RepositorySystem newSystem() {
