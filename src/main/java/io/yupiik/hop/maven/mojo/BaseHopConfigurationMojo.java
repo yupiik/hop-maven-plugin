@@ -16,8 +16,18 @@
 package io.yupiik.hop.maven.mojo;
 
 import io.yupiik.hop.maven.resolve.ArtifactResolver;
+import io.yupiik.hop.maven.resolve.ArtifactResolver.RootDependency;
+import io.yupiik.hop.maven.resolve.Coordinates;
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javax.inject.Inject;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -51,6 +61,52 @@ public abstract class BaseHopConfigurationMojo extends AbstractMojo {
                 repositorySystem,
                 repositorySystemSession,
                 project == null ? null : project.getRemoteProjectRepositories());
+    }
+
+    protected Map<Coordinates, Set<String>> selectProjectPlugins(
+            final ArtifactResolver resolver, final List<String> dependencyScopes) {
+        if (dependencyScopes == null || dependencyScopes.isEmpty() || project == null) {
+            return Map.of();
+        }
+        final var scopes = dependencyScopes.stream()
+                .filter(scope -> scope != null && !scope.isBlank())
+                .map(String::trim)
+                .collect(Collectors.toSet());
+        if (scopes.isEmpty() || project.getDependencies() == null) {
+            return Map.of();
+        }
+        final var roots = new ArrayList<RootDependency>();
+        for (final var dependency : project.getDependencies()) {
+            final var scope =
+                    dependency.getScope() == null || dependency.getScope().isBlank()
+                            ? "compile"
+                            : dependency.getScope();
+            if (!scopes.contains(scope)) {
+                continue;
+            }
+            roots.add(new RootDependency(
+                    new Coordinates(
+                            dependency.getGroupId(),
+                            dependency.getArtifactId(),
+                            dependency.getVersion(),
+                            dependency.getType(),
+                            dependency.getClassifier()),
+                    dependency.getExclusions().stream()
+                            .map(exclusion -> exclusion.getGroupId() + ':' + exclusion.getArtifactId())
+                            .collect(Collectors.toSet()),
+                    scope));
+        }
+        final var selected = new LinkedHashMap<Coordinates, Set<String>>();
+        for (final var root : resolver.collectDependencies(roots, scopes, Set.of())) {
+            // Use the same representation as explicit plugin coordinates (notably a null classifier).
+            final var coordinates = Coordinates.of(root.coordinates().coordinates());
+            selected.merge(coordinates, root.exclusions(), (first, second) -> {
+                final var merged = new LinkedHashSet<>(first);
+                merged.addAll(second);
+                return Set.copyOf(merged);
+            });
+        }
+        return Collections.unmodifiableMap(selected);
     }
 
     protected Path toPath(final File file, final String name) throws MojoExecutionException {

@@ -18,6 +18,15 @@ Set `-Dhop.build-run.hopVersion=2.20.0` to select a different version or `-Dhop.
 Copy `bin/`, `lib/`, and `conf/` together to deploy the bundle.
 The launcher preserves the caller's working directory, so diagram and CLI argument paths are not relative to the bundle.
 
+To also create a ZIP, run `mvn hop:build-run -Dhop.build-run.package=true` or set `<packageDistribution>true</packageDistribution>` in the goal configuration.
+The ZIP defaults to `${project.build.directory}/${project.build.finalName}-hop-run.zip` and is attached to the Maven project with the `hop-run` classifier.
+Use `zipFile` to change the archive path, `classifier` to change the attachment classifier, or `attach=false` to write the ZIP without attaching it.
+The ZIP must be outside `outputDirectory`.
+Set these options per execution if you run both `build` and `build-run` and want different custom filenames or classifiers.
+Bind `build-run` to the `package` phase if you want `mvn install` or `mvn deploy` to publish the attachment.
+The ZIP contains only the assembled runner, not unrelated files already in the output directory.
+Extract it to a directory of your choice and run `bash bin/launch.sh` from that directory.
+
 [cols="1,3",options="header"]
 |===
 | Path | Purpose

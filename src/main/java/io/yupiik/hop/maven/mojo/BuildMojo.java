@@ -146,13 +146,13 @@ public class BuildMojo extends BaseHopConfigurationMojo {
     /**
      * Extra JDBC driver coordinates copied into {@code hop/lib/jdbc}.
      */
-    @Parameter
+    @Parameter(alias = "jdbcDrivers")
     protected List<String> drivers = emptyList();
 
     /**
      * Extra library coordinates copied into {@code hop/lib}.
      */
-    @Parameter
+    @Parameter(alias = "libraries")
     protected List<String> libs = emptyList();
 
     /**
@@ -176,6 +176,10 @@ public class BuildMojo extends BaseHopConfigurationMojo {
      */
     @Parameter
     protected List<String> plugins = emptyList();
+
+    /** Maven project dependency scopes to import as Hop plugins. Empty disables project dependency import. */
+    @Parameter(property = "hop.build.projectDependencyScopes")
+    protected List<String> projectDependencyScopes = emptyList();
 
     /**
      * In-place jar overrides: a relative path inside the distribution replaced by a resolved
@@ -277,8 +281,10 @@ public class BuildMojo extends BaseHopConfigurationMojo {
                 baseDirectory != null ? baseDirectory.toPath().toAbsolutePath().normalize() : null;
         final var resolver = newResolver();
         final var builder = new DistributionBuilder(resolver, hop, getLog()::debug);
-        builder.enrich(new DistributionBuilder.EnrichmentSpec(
-                drivers, libs, javaagents, transforms, plugins, toOverrides(), baseDir, toCustomizations()));
+        builder.enrich(
+                new DistributionBuilder.EnrichmentSpec(
+                        drivers, libs, javaagents, transforms, plugins, toOverrides(), baseDir, toCustomizations()),
+                selectProjectPlugins(resolver, projectDependencyScopes));
     }
 
     private DistributionBuilder.Customizations toCustomizations() {

@@ -16,7 +16,6 @@
 package io.yupiik.hop.maven.mojo;
 
 import io.yupiik.hop.maven.resolve.ArtifactResolver;
-import io.yupiik.hop.maven.resolve.ArtifactResolver.RootDependency;
 import io.yupiik.hop.maven.resolve.Coordinates;
 import io.yupiik.hop.maven.run.RunBuilder;
 import io.yupiik.hop.maven.run.RunLauncher;
@@ -25,17 +24,15 @@ import io.yupiik.hop.maven.run.RunPluginArchive;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import javax.inject.Inject;
 import org.apache.hop.core.Const;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
+import org.apache.maven.project.MavenProjectHelper;
 
 /** Assembles a standalone, headless runtime for Apache Hop's command-line runner. */
 @Mojo(name = "build-run", requiresProject = true, requiresDependencyResolution = ResolutionScope.RUNTIME)
@@ -46,6 +43,27 @@ public class BuildRunMojo extends BaseHopFileMojo {
             defaultValue = "${project.build.directory}/hop/run",
             required = true)
     private File outputDirectory;
+
+    /** Whether to package the assembled runner as a ZIP. */
+    @Parameter(property = "hop.build-run.package", defaultValue = "false")
+    private boolean packageDistribution;
+
+    /** Output ZIP of the assembled runner, used only when packaging is enabled. */
+    @Parameter(
+            property = "hop.build-run.zipFile",
+            defaultValue = "${project.build.directory}/${project.build.finalName}-hop-run.zip")
+    private File zipFile;
+
+    /** Whether to attach the ZIP to the Maven project when packaging is enabled. */
+    @Parameter(property = "hop.build-run.attach", defaultValue = "true")
+    private boolean attach;
+
+    /** Classifier used when attaching the runner ZIP. */
+    @Parameter(property = "hop.build-run.classifier", defaultValue = "hop-run")
+    private String classifier;
+
+    @Inject
+    private MavenProjectHelper projectHelper;
 
     /** Hop runtime version; defaults to the Hop version bundled with this Maven plugin. */
     @Parameter(property = "hop.build-run.hopVersion")
@@ -64,11 +82,11 @@ public class BuildRunMojo extends BaseHopFileMojo {
     private List<String> projectDependencyScopes = List.of();
 
     /** Additional shared JAR coordinates, including supplements for plugin libraries declared as provided. */
-    @Parameter
+    @Parameter(alias = "libs")
     private List<String> libraries = List.of();
 
     /** JDBC driver JAR coordinates, with their runtime dependencies. */
-    @Parameter
+    @Parameter(alias = "drivers")
     private List<String> jdbcDrivers = List.of();
 
     /** Optional pipeline or workflow files to scan for transform and action plugins. Files are not copied. */
@@ -93,13 +111,15 @@ public class BuildRunMojo extends BaseHopFileMojo {
     private RunBuilder.Request runRequest(final Path output, final ArtifactResolver resolver)
             throws MojoExecutionException {
         final var version = hopVersion == null || hopVersion.isBlank() ? Const.getHopVersion() : hopVersion.trim();
-        final var selectedPlugins = selectedPlugins(resolver);
+        final var projectPlugins = selectProjectPlugins(resolver, projectDependencyScopes);
+        final var selectedPlugins = new LinkedHashSet<>(Coordinates.parseAll(plugins));
+        selectedPlugins.addAll(projectPlugins.keySet());
         return new RunBuilder.Request(
                 output,
                 version,
                 configDirectory == null ? null : configDirectory.toPath(),
-                selectedPlugins.coordinates(),
-                selectedPlugins.exclusions(),
+                List.copyOf(selectedPlugins),
+                projectPlugins,
                 Coordinates.parseAll(libraries),
                 Coordinates.parseAll(jdbcDrivers),
                 filesForInference(),
@@ -108,56 +128,6 @@ public class BuildRunMojo extends BaseHopFileMojo {
                 projectHome == null ? null : toPath(projectHome, "projectHome"),
                 coreExclusions);
     }
-
-    private PluginSelection selectedPlugins(final ArtifactResolver resolver) {
-        final var selected = new ArrayList<>(Coordinates.parseAll(plugins));
-        final var exclusions = new LinkedHashMap<Coordinates, Set<String>>();
-        final var scopes = projectDependencyScopes == null
-                ? Set.<String>of()
-                : projectDependencyScopes.stream()
-                        .filter(scope -> scope != null && !scope.isBlank())
-                        .map(String::trim)
-                        .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-        if (!scopes.isEmpty() && project != null && project.getDependencies() != null) {
-            final var roots = new ArrayList<RootDependency>();
-            for (final var dependency : project.getDependencies()) {
-                final var scope =
-                        dependency.getScope() == null || dependency.getScope().isBlank()
-                                ? "compile"
-                                : dependency.getScope();
-                if (!scopes.contains(scope)) {
-                    continue;
-                }
-                final var type =
-                        dependency.getType() == null || dependency.getType().isBlank() ? "jar" : dependency.getType();
-                roots.add(new RootDependency(
-                        new Coordinates(
-                                dependency.getGroupId(),
-                                dependency.getArtifactId(),
-                                dependency.getVersion(),
-                                type,
-                                dependency.getClassifier()),
-                        dependency.getExclusions().stream()
-                                .map(exclusion -> exclusion.getGroupId() + ':' + exclusion.getArtifactId())
-                                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)),
-                        scope));
-            }
-            for (final var root : resolver.collectDependencies(roots, scopes, Set.of())) {
-                selected.add(root.coordinates());
-                if (!root.exclusions().isEmpty()) {
-                    exclusions.merge(root.coordinates(), root.exclusions(), (first, second) -> {
-                        final var merged = new LinkedHashSet<String>();
-                        merged.addAll(first);
-                        merged.addAll(second);
-                        return Set.copyOf(merged);
-                    });
-                }
-            }
-        }
-        return new PluginSelection(List.copyOf(new LinkedHashSet<>(selected)), Map.copyOf(exclusions));
-    }
-
-    private record PluginSelection(List<Coordinates> coordinates, Map<Coordinates, Set<String>> exclusions) {}
 
     List<Path> filesForInference() throws MojoExecutionException {
         final var files = new LinkedHashSet<Path>();
@@ -185,8 +155,21 @@ public class BuildRunMojo extends BaseHopFileMojo {
         try {
             final var resolver = newResolver();
             final var request = runRequest(outputDirectory.toPath(), resolver);
-            newRunBuilder(resolver).build(request);
+            final var zip =
+                    packageDistribution ? zipFile.toPath().toAbsolutePath().normalize() : null;
+            newRunBuilder(resolver).build(request, zip);
             getLog().info("Built Hop " + request.hopVersion() + " runtime in " + outputDirectory);
+            if (zip != null) {
+                getLog().info("Packaged the Hop runtime into " + zip);
+                if (attach) {
+                    if (classifier != null && !classifier.isBlank()) {
+                        projectHelper.attachArtifact(project, "zip", classifier, zip.toFile());
+                    } else {
+                        projectHelper.attachArtifact(project, "zip", zip.toFile());
+                    }
+                    getLog().info("Attached the Hop runtime (" + zip + ")");
+                }
+            }
         } catch (final IOException | RuntimeException e) {
             throw new MojoExecutionException("Unable to build Hop runtime: " + e.getMessage(), e);
         }

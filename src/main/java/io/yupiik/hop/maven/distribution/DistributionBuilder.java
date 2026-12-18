@@ -25,9 +25,12 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -54,6 +57,11 @@ public class DistributionBuilder {
      * Run every enrichment step against the already-unzipped distribution {@code hopRoot}.
      */
     public void enrich(final EnrichmentSpec spec) throws IOException {
+        enrich(spec, Map.of());
+    }
+
+    public void enrich(final EnrichmentSpec spec, final Map<Coordinates, Set<String>> projectPlugins)
+            throws IOException {
         if (spec.drivers() != null && !spec.drivers().isEmpty()) {
             copyJars(spec.drivers(), hopRoot.resolve("lib").resolve("jdbc"), "driver");
         }
@@ -66,15 +74,7 @@ public class DistributionBuilder {
         if (spec.transforms() != null && !spec.transforms().isEmpty()) {
             installPlugins(spec.transforms(), hopRoot.resolve("plugins"), null);
         }
-        if (spec.plugins() != null && !spec.plugins().isEmpty()) {
-            final var requests =
-                    spec.plugins().stream().map(PluginRequest::parse).toList();
-            MarketplaceCatalog.check(
-                    hopRoot, requests.stream().map(PluginRequest::coordinates).toList());
-            for (final var request : requests) {
-                installPlugin(request);
-            }
-        }
+        installSelectedPlugins(spec.plugins(), projectPlugins);
         if (spec.overrides() != null && !spec.overrides().isEmpty()) {
             applyOverrides(spec.overrides());
         }
@@ -194,7 +194,32 @@ public class DistributionBuilder {
         }
     }
 
-    private void installPlugin(final PluginRequest request) throws IOException {
+    private void installSelectedPlugins(final List<String> plugins, final Map<Coordinates, Set<String>> projectPlugins)
+            throws IOException {
+        final var requests = new ArrayList<PluginRequest>();
+        final var explicit = new HashSet<Coordinates>();
+        if (plugins != null) {
+            for (final var plugin : plugins) {
+                final var request = PluginRequest.parse(plugin);
+                requests.add(request);
+                explicit.add(request.coordinates());
+            }
+        }
+        for (final var coordinates : projectPlugins.keySet()) {
+            if (!explicit.contains(coordinates)) {
+                requests.add(new PluginRequest(coordinates, null, false));
+            }
+        }
+        if (!requests.isEmpty()) {
+            MarketplaceCatalog.check(
+                    hopRoot, requests.stream().map(PluginRequest::coordinates).toList());
+            for (final var request : requests) {
+                installPlugin(request, projectPlugins.getOrDefault(request.coordinates(), Set.of()));
+            }
+        }
+    }
+
+    private void installPlugin(final PluginRequest request, final Set<String> exclusions) throws IOException {
         final var parsed = request.coordinates();
         final var output = request.output() == null ? null : PluginArchive.relative(request.output());
         final var archive = "zip".equals(parsed.type()) || request.inline();
@@ -203,7 +228,9 @@ public class DistributionBuilder {
             info.accept("Extracted plugin " + parsed + " into the distribution");
             return;
         }
-        final var files = resolver.resolveWithDependencies(parsed);
+        final var files = exclusions.isEmpty()
+                ? resolver.resolveWithDependencies(parsed)
+                : resolver.resolveWithDependencies(parsed, exclusions);
         if (files.isEmpty()) {
             throw new IOException("No file resolved for plugin " + parsed);
         }

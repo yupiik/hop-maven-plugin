@@ -15,6 +15,9 @@
  */
 package io.yupiik.hop.maven.run;
 
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
+
+import io.yupiik.hop.maven.distribution.ZipPackager;
 import io.yupiik.hop.maven.plugin.HopPluginArtifactMapper;
 import io.yupiik.hop.maven.resolve.ArtifactResolver;
 import io.yupiik.hop.maven.resolve.Coordinates;
@@ -142,6 +145,11 @@ public class RunBuilder {
     }
 
     public void build(final Request request) throws IOException {
+        build(request, null);
+    }
+
+    /** Publishes the runner and optionally archives only the newly assembled bundle. */
+    public void build(final Request request, final Path archive) throws IOException {
         final var version = request.hopVersion();
         artifacts.requireConcreteVersion(version);
         final var output = request.outputDirectory().toAbsolutePath().normalize();
@@ -149,10 +157,31 @@ public class RunBuilder {
         if (parent == null) {
             throw new IllegalArgumentException("Cannot use a filesystem root as the Hop runtime output");
         }
+        final var zip = archive == null ? null : archive.toAbsolutePath().normalize();
+        if (zip != null && (zip.startsWith(output) || zip.getParent() == null)) {
+            throw new IOException("Runner ZIP must be a file outside the runtime directory: " + zip);
+        }
         Files.createDirectories(parent);
         try (var staging = new Staging(Files.createTempDirectory(parent, ".hop-build-run-"))) {
             assemble(request, staging.path());
             publisher.publish(staging.path(), output);
+            if (zip != null) {
+                packageRunner(staging.path(), output, zip);
+            }
+        }
+    }
+
+    private static void packageRunner(final Path staging, final Path output, final Path zip) throws IOException {
+        final var directory = Files.createDirectories(zip.getParent()).toRealPath();
+        if (directory.startsWith(output.toRealPath())) {
+            throw new IOException("Runner ZIP must be a file outside the runtime directory: " + zip);
+        }
+        final var temporary = Files.createTempFile(directory, ".hop-build-run-", ".zip");
+        try {
+            ZipPackager.zip(staging, temporary, "");
+            Files.move(temporary, directory.resolve(zip.getFileName()), REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
         }
     }
 
