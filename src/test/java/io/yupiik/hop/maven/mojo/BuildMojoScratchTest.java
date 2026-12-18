@@ -18,20 +18,28 @@ package io.yupiik.hop.maven.mojo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.yupiik.hop.maven.mojo.configuration.DistributionOverride;
+import io.yupiik.hop.maven.mojo.configuration.OverrideDependency;
 import io.yupiik.hop.maven.resolve.ArtifactResolver;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
-import java.util.zip.ZipFile;
+import java.util.Map;
+import java.util.zip.GZIPInputStream;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.apache.maven.model.Build;
 import org.apache.maven.model.Dependency;
 import org.apache.maven.model.Exclusion;
 import org.apache.maven.model.Model;
+import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.logging.Log;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.project.MavenProjectHelper;
@@ -101,6 +109,14 @@ class BuildMojoScratchTest {
         mojo.versionUrl = "scratch";
         mojo.drivers = List.of(GROUP + ":hop-driver-custom:" + VERSION);
         mojo.transforms = List.of(GROUP + ":hop-transform-custom:" + VERSION);
+        final var override = new DistributionOverride();
+        override.path = "lib/override.jar";
+        override.dependency = new OverrideDependency();
+        override.dependency.groupId = GROUP;
+        override.dependency.artifactId = "hop-driver-custom";
+        override.dependency.version = VERSION;
+        override.dependency.classifier = " ";
+        mojo.overrides = List.of(new DistributionOverride(), override);
 
         final var assembled = mojo.assembleDistribution();
 
@@ -111,6 +127,11 @@ class BuildMojoScratchTest {
         assertTrue(
                 Files.isRegularFile(hop.resolve("lib/jdbc/hop-driver-custom-" + VERSION + ".jar")),
                 "custom jdbc driver -> lib/jdbc");
+        assertEquals(
+                -1,
+                Files.mismatch(
+                        hop.resolve("lib/jdbc/hop-driver-custom-" + VERSION + ".jar"), hop.resolve("lib/override.jar")),
+                "an override with no type or classifier resolves the unclassified JAR");
         assertTrue(
                 Files.isRegularFile(hop.resolve(
                         "plugins/transforms/hop-transform-custom/hop-transform-custom-" + VERSION + ".jar")),
@@ -122,6 +143,26 @@ class BuildMojoScratchTest {
         assertFalse(Files.exists(hop.resolve("hop-run.sh")), "no base launcher must exist in scratch mode");
         assertFalse(Files.isDirectory(hop.resolve("lib/core")), "no base lib/core must exist in scratch mode");
         assertFalse(Files.isDirectory(hop.resolve("licenses")), "no base licenses must exist in scratch mode");
+
+        Files.writeString(baseDir.resolve("hop-run.sh"), "#!/bin/sh\nexit 0\n");
+        final var zip = tmp.resolve("archives/distribution.zip");
+        final var tar = zip.resolveSibling("distribution.tar.gz");
+        final var attachments = new ArrayList<List<Object>>();
+        mojo.projectHelper = recordingProjectHelper(attachments);
+        mojo.zipFile = zip.toFile();
+        mojo.packageDistribution = true;
+        mojo.attach = true;
+        mojo.packagingTypes = List.of("tar.gz");
+        mojo.execute();
+        assertFalse(Files.exists(zip), "tar.gz-only builds must not write a ZIP");
+        assertEquals(0111, tarModes(tar).get("hop/hop-run.sh") & 0111);
+        assertTrue(tarModes(tar).containsKey("hop/config/projects/sample/project-config.json"));
+        assertEquals(List.of(List.of(project, "tar.gz", tar.toFile())), attachments);
+        mojo.packagingTypes = List.of("zip", "tgz");
+        assertTrue(assertThrows(MojoExecutionException.class, mojo::execute)
+                .getMessage()
+                .contains("'tgz'"));
+        assertFalse(Files.exists(zip), "invalid formats must fail before producing any archives");
     }
 
     @Test
@@ -194,9 +235,56 @@ class BuildMojoScratchTest {
         mojo.project = new MavenProject(new Model());
         final var output = Files.createDirectories(tmp.resolve("runner"));
         final var zip = tmp.resolve("archives/runner.zip");
+        final var tar = zip.resolveSibling("runner.tar.gz");
         final var foreign = Files.writeString(output.resolve("local-notes.txt"), "not part of the runner");
         final var attachments = new ArrayList<List<Object>>();
-        final var projectHelper = Proxy.newProxyInstance(
+        setRunnerParameter(mojo, "projectHelper", recordingProjectHelper(attachments));
+        setRunnerParameter(mojo, "outputDirectory", output.toFile());
+        setRunnerParameter(mojo, "hopVersion", " " + VERSION + " ");
+        setRunnerParameter(mojo, "zipFile", zip.toFile());
+        setRunnerParameter(mojo, "classifier", "headless");
+        setRunnerParameter(mojo, "attach", true);
+
+        mojo.execute();
+        final var launcher = output.resolve("bin/launch.sh");
+        assertTrue(Files.isRegularFile(launcher));
+        if (Files.getFileStore(launcher).supportsFileAttributeView("posix")) {
+            assertTrue(Files.isExecutable(launcher));
+        }
+        assertFalse(Files.exists(zip));
+        assertFalse(Files.exists(tar));
+        assertTrue(attachments.isEmpty());
+
+        setRunnerParameter(mojo, "packageDistribution", true);
+        setRunnerParameter(mojo, "attach", false);
+        mojo.execute();
+        try (final var archive = ZipFile.builder().setPath(zip).get()) {
+            assertEquals(0111, archive.getEntry("bin/launch.sh").getUnixMode() & 0111);
+            assertNotNull(archive.getEntry("conf/hop-config.json"));
+            assertNotNull(archive.getEntry("lib/core/hop-engine-" + VERSION + ".jar"));
+            assertFalse(archive.stream().anyMatch(entry -> entry.getName().endsWith("local-notes.txt")));
+        }
+        assertFalse(Files.exists(tar), "ZIP is the only default format");
+        assertTrue(Files.exists(foreign));
+        assertTrue(attachments.isEmpty());
+
+        setRunnerParameter(mojo, "attach", true);
+        setRunnerParameter(mojo, "packagingTypes", List.of("zip", "tar.gz", "zip"));
+        mojo.execute();
+        final var modes = tarModes(tar);
+        assertEquals(0111, modes.get("bin/launch.sh") & 0111);
+        assertTrue(modes.containsKey("conf/hop-config.json"));
+        assertTrue(modes.containsKey("lib/core/hop-engine-" + VERSION + ".jar"));
+        assertFalse(modes.containsKey("local-notes.txt"));
+        assertEquals(
+                List.of(
+                        List.of(mojo.project, "zip", "headless", zip.toFile()),
+                        List.of(mojo.project, "tar.gz", "headless", tar.toFile())),
+                attachments);
+    }
+
+    private static MavenProjectHelper recordingProjectHelper(final List<List<Object>> attachments) {
+        return (MavenProjectHelper) Proxy.newProxyInstance(
                 MavenProjectHelper.class.getClassLoader(),
                 new Class<?>[] {MavenProjectHelper.class},
                 (proxy, method, args) -> {
@@ -204,38 +292,23 @@ class BuildMojoScratchTest {
                     attachments.add(List.of(args));
                     return null;
                 });
-        setRunnerParameter(mojo, "projectHelper", projectHelper);
-        setRunnerParameter(mojo, "outputDirectory", output.toFile());
-        setRunnerParameter(mojo, "hopVersion", VERSION);
-        setRunnerParameter(mojo, "zipFile", zip.toFile());
-        setRunnerParameter(mojo, "classifier", "headless");
-        setRunnerParameter(mojo, "attach", true);
+    }
 
-        mojo.execute();
-        assertTrue(Files.isRegularFile(output.resolve("bin/launch.sh")));
-        assertFalse(Files.exists(zip));
-        assertTrue(attachments.isEmpty());
-
-        setRunnerParameter(mojo, "packageDistribution", true);
-        setRunnerParameter(mojo, "attach", false);
-        mojo.execute();
-        try (final var archive = new ZipFile(zip.toFile())) {
-            assertNotNull(archive.getEntry("bin/launch.sh"));
-            assertNotNull(archive.getEntry("conf/hop-config.json"));
-            assertNotNull(archive.getEntry("lib/core/hop-engine-" + VERSION + ".jar"));
-            assertFalse(archive.stream().anyMatch(entry -> entry.getName().endsWith("local-notes.txt")));
+    private static Map<String, Integer> tarModes(final Path path) throws Exception {
+        final var modes = new HashMap<String, Integer>();
+        try (final var file = Files.newInputStream(path);
+                final var gzip = new GZIPInputStream(file);
+                final var archive = new TarArchiveInputStream(gzip)) {
+            for (var entry = archive.getNextEntry(); entry != null; entry = archive.getNextEntry()) {
+                modes.put(entry.getName(), entry.getMode());
+            }
         }
-        assertTrue(Files.exists(foreign));
-        assertTrue(attachments.isEmpty());
-
-        setRunnerParameter(mojo, "attach", true);
-        mojo.execute();
-        assertEquals(List.of(List.of(mojo.project, "zip", "headless", zip.toFile())), attachments);
+        return modes;
     }
 
     private static void setRunnerParameter(final BuildRunMojo mojo, final String name, final Object value)
             throws ReflectiveOperationException {
-        final var field = BuildRunMojo.class.getDeclaredField(name);
+        final var field = BaseHopRunnerMojo.class.getDeclaredField(name);
         field.setAccessible(true);
         field.set(mojo, value);
     }

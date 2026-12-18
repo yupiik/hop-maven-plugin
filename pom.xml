@@ -82,6 +82,17 @@
     <minisite.deploy>false</minisite.deploy>
   </properties>
 
+  <dependencyManagement>
+    <dependencies>
+      <!-- Keep the plugin dependency graph outside the affected range of CVE-2026-119078. -->
+      <dependency>
+        <groupId>commons-codec</groupId>
+        <artifactId>commons-codec</artifactId>
+        <version>1.23.0</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
   <dependencies>
     <dependency>
       <groupId>org.apache.maven</groupId>
@@ -111,6 +122,11 @@
       <groupId>org.apache.hop</groupId>
       <artifactId>hop-core</artifactId>
       <version>${hop.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-compress</artifactId>
+      <version>1.28.0</version>
     </dependency>
     <dependency>
       <groupId>com.google.code.gson</groupId>

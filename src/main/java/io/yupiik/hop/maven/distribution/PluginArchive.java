@@ -223,9 +223,7 @@ public final class PluginArchive {
             }
             for (var path : destinations) {
                 copy(root, path, stage.path.resolve(path));
-                if (path.toString().endsWith(".sh")) {
-                    root.resolve(path).toFile().setExecutable(true, false);
-                }
+                ShellScripts.makeExecutable(root.resolve(path));
             }
         }
     }

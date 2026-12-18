@@ -27,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.inject.Inject;
 import org.apache.maven.plugin.AbstractMojo;
@@ -61,6 +62,10 @@ public abstract class BaseHopConfigurationMojo extends AbstractMojo {
                 repositorySystem,
                 repositorySystemSession,
                 project == null ? null : project.getRemoteProjectRepositories());
+    }
+
+    protected static String effectiveVersion(final String configuredVersion, final Supplier<String> fallback) {
+        return configuredVersion == null || configuredVersion.isBlank() ? fallback.get() : configuredVersion.trim();
     }
 
     protected Map<Coordinates, Set<String>> selectProjectPlugins(

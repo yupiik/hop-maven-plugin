@@ -25,7 +25,7 @@ and an LLM-friendly Markdown + `llms.txt` mirror. Human prose is supplied per-ar
 xref:mojo/build.adoc[hop:build] - downloads or resolves a Hop client zip, unzips it safely, enriches it
 with JDBC drivers, libs, javaagents, custom transforms, marketplace plugins and jar overrides,
 merges a `baseDirectory` on top, then applies a final `customizations` block (file deletions then
-dependency additions) and packages the result as a zip (optionally attached to the build).
+dependency additions) and packages the result (optionally attached to the build).
 Set `projectDependencyScopes` to install dependencies from the current Maven project as Hop plugins alongside explicitly configured `plugins`.
 The list is empty by default; for example, use `-Dhop.build.projectDependencyScopes=compile,runtime` to select compile and runtime dependencies.
 Selected POM dependencies act as plugin catalogues, and Maven exclusions are preserved when resolving plugin dependencies.
@@ -36,7 +36,8 @@ xref:mojo/build-run.adoc[hop:build-run] - assembles a standalone headless HopRun
 See xref:build-run.adoc[Build a standalone runner] for layout and deployment examples.
 
 Both goals accept `drivers` or `jdbcDrivers` for JDBC drivers and `libs` or `libraries` for shared libraries.
-Both also accept `packageDistribution`, `zipFile`, `attach`, and `classifier`; packaging is enabled by default for `build` and opt-in for `build-run`.
+Both also accept `packageDistribution`, `packagingTypes`, `zipFile`, `attach`, and `classifier`.
+Packaging is enabled by default for `build` and opt-in for `build-run`; `packagingTypes` defaults to `zip` and can select `zip`, `tar.gz`, or both.
 
 == Execute a pipeline or workflow
 

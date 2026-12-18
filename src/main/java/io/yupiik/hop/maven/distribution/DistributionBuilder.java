@@ -164,7 +164,7 @@ public class DistributionBuilder {
                 }
             }
             Files.createDirectories(dest.getParent());
-            Files.copy(source, dest, StandardCopyOption.REPLACE_EXISTING);
+            copyWithScriptPermissions(source, dest);
             info.accept("Added " + addition.gav() + " -> " + root.relativize(dest));
         }
     }
@@ -299,7 +299,7 @@ public class DistributionBuilder {
             }
             final var source = resolver.resolve(override.dependency());
             Files.createDirectories(dest.getParent());
-            Files.copy(source, dest, StandardCopyOption.REPLACE_EXISTING);
+            copyWithScriptPermissions(source, dest);
             info.accept("Overrode " + rel + " with " + override.dependency().coordinates());
         }
     }
@@ -332,15 +332,16 @@ public class DistributionBuilder {
                 }
                 final var dest = hopRoot.resolve(rel);
                 Files.createDirectories(dest.getParent());
-                Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING);
-                if (rel.endsWith(".sh")) {
-                    file.toFile().setExecutable(true, false);
-                    dest.toFile().setExecutable(true, false);
-                }
+                copyWithScriptPermissions(file, dest);
                 return FileVisitResult.CONTINUE;
             }
         });
         info.accept("Merged baseDirectory " + baseDirectory + " into " + hopRoot);
+    }
+
+    private static void copyWithScriptPermissions(final Path source, final Path dest) throws IOException {
+        Files.copy(source, dest, StandardCopyOption.REPLACE_EXISTING);
+        ShellScripts.makeExecutable(dest);
     }
 
     private void installJavaagents(final List<String> javaagents) throws IOException {
@@ -403,9 +404,7 @@ public class DistributionBuilder {
         }
         updated = content.substring(0, launchIdx) + injection + content.substring(launchIdx);
         Files.writeString(script, updated, StandardCharsets.UTF_8);
-        if (!bat) {
-            script.toFile().setExecutable(true, false);
-        }
+        ShellScripts.makeExecutable(script);
         info.accept("Injected javaagent into " + hopRoot.relativize(script));
     }
 

@@ -22,6 +22,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.yupiik.hop.maven.distribution.SecureUnzip;
+import io.yupiik.hop.maven.distribution.ShellScripts;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
@@ -47,14 +48,14 @@ import org.apache.maven.plugins.annotations.Parameter;
 /**
  * Base for the goals that assemble a Hop distribution in a working directory and then execute one of
  * its {@code hop-*.sh}/.bat launchers. Reuses the whole distribution-assembly base of
- * {@link BuildMojo} ({@link #resolveDistributionZip(Path)}, {@link #newResolver()}) and only adds
+ * {@link BaseHopDistributionMojo} ({@link #resolveDistributionZip(Path)}, {@link #newResolver()}) and only adds
  * the "unpack, merge the Hop project home (default {@code src/main/repositories}), run a script"
  * concern.
  * <p>
  * Subclasses implement {@link #scriptBaseName()} ({@code hop-run}, {@code hop-encrypt}, ...) and may
  * override {@link #runArguments(Path)} to append goal-specific arguments.
  */
-public abstract class BaseDistributionExecuteCommand extends BuildMojo {
+public abstract class BaseDistributionExecuteCommand extends BaseHopDistributionMojo {
 
     /**
      * Command-line options that select a Hop project, as recognized by the Hop launchers
@@ -482,9 +483,7 @@ public abstract class BaseDistributionExecuteCommand extends BuildMojo {
                 }
                 Files.createDirectories(dest.getParent());
                 Files.copy(source, dest, StandardCopyOption.REPLACE_EXISTING);
-                if (rel.endsWith(".sh")) {
-                    dest.toFile().setExecutable(true, false);
-                }
+                ShellScripts.makeExecutable(dest);
                 return FileVisitResult.CONTINUE;
             }
         });
@@ -526,9 +525,7 @@ public abstract class BaseDistributionExecuteCommand extends BuildMojo {
         if (!Files.isRegularFile(script)) {
             throw new IOException("Cannot find the launcher " + script + " in the distribution");
         }
-        if (!windows) {
-            script.toFile().setExecutable(true, false);
-        }
+        ShellScripts.makeExecutable(script);
         final var command = new ArrayList<String>();
         command.add(script.toString());
         command.addAll(runArguments(exploded));
