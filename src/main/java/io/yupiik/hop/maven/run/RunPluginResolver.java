@@ -22,19 +22,25 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
-/** Resolves explicit and inferred plugins. */
+/** Resolves explicit, default, and inferred plugins. */
 final class RunPluginResolver {
     private static final String HOP = "org.apache.hop";
+    static final String PROJECTS = "hop-misc-projects";
+    private static final Pattern HOP_VERSION = Pattern.compile("([0-9]+)\\.([0-9]+)");
     private static final Set<String> BUILTIN_TRANSFORMS = Set.of("Dummy", "Injector");
     private static final Set<String> BUILTIN_ACTIONS = Set.of("SPECIAL", "DUMMY");
 
     private final ArtifactResolver resolver;
     private final RunArtifacts artifacts;
+    private final Consumer<String> warning;
 
-    RunPluginResolver(final ArtifactResolver resolver, final RunArtifacts artifacts) {
+    RunPluginResolver(final ArtifactResolver resolver, final RunArtifacts artifacts, final Consumer<String> warning) {
         this.resolver = resolver;
         this.artifacts = artifacts;
+        this.warning = warning;
     }
 
     List<Plugin> resolve(
@@ -60,6 +66,18 @@ final class RunPluginResolver {
             }
         }
 
+        final var projects = new Coordinates(HOP, PROJECTS, version, "zip", null);
+        final var projectsModule = Module.of(projects);
+        if (!candidates.containsKey(projectsModule)) {
+            final var archive = resolver.find(projects);
+            if (archive.isPresent()) {
+                candidates.put(projectsModule, new Plugin(projects, archive.get()));
+            } else {
+                warning.accept("Skipping default Projects plugin: " + projects
+                        + " was not found. Project and environment options require the Projects plugin.");
+            }
+        }
+
         for (final var diagram : diagrams) {
             final List<String> inferred;
             if (diagram.kind() == HopDiagramScanner.Kind.PIPELINE) {
@@ -80,6 +98,13 @@ final class RunPluginResolver {
             }
         }
         return List.copyOf(candidates.values());
+    }
+
+    static boolean projectsNeedUi(final String version) {
+        final var parsed = HOP_VERSION.matcher(version);
+        return parsed.lookingAt()
+                ? "2".equals(parsed.group(1)) && "20".equals(parsed.group(2))
+                : !"2.20.0".equals(version);
     }
 
     private Plugin inferPlugin(final Coordinates coordinates) {

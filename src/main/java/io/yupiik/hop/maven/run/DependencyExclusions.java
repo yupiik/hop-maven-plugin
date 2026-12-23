@@ -54,19 +54,49 @@ final class DependencyExclusions {
 
     Plan plan(
             final ArtifactResolver resolver,
-            final List<String> configured,
+            final RunBuilder.Request request,
             final List<Coordinates> roots,
             final List<Coordinates> plugins,
             final List<HopDiagramScanner.Diagram> diagrams) {
-        final var exclusions = byRoot(configured, roots, plugins, diagrams);
         final var sharedRoots = new LinkedHashSet<>(roots);
+        // hop-ui belongs on the shared classpath even when configured as a plugin.
+        plugins.stream().filter(DependencyExclusions::isHopUi).forEach(sharedRoots::add);
+        final var exclusions =
+                new LinkedHashMap<>(byRoot(request.coreExclusions(), List.copyOf(sharedRoots), plugins, diagrams));
         for (final var plugin : plugins) {
+            if (isHopUi(plugin) && request.pluginExclusions().containsKey(plugin)) {
+                final var cuts = new LinkedHashSet<>(exclusions.getOrDefault(plugin, Set.of()));
+                cuts.addAll(request.pluginExclusions().get(plugin));
+                exclusions.put(plugin, cuts);
+            }
             final var provided = providedArtifacts(plugin);
             if (!provided.isEmpty()) {
                 sharedRoots.addAll(resolver.providedDependencies(plugin, provided));
             }
         }
+        if (hasPlugin(plugins, RunPluginResolver.PROJECTS)
+                && sharedRoots.stream().noneMatch(DependencyExclusions::isHopUi)
+                && RunPluginResolver.projectsNeedUi(request.hopVersion())) {
+            // Projects links HopNamespace and plugin discovery links SWT, even headless.
+            final var ui = new Coordinates(HOP, "hop-ui", request.hopVersion(), "jar", null);
+            sharedRoots.add(ui);
+            exclusions.put(ui, Set.of("*:*"));
+            for (final var swt : resolver.directRuntimeDependencies(ui, "org.eclipse.platform", "org.eclipse.swt.")) {
+                if (sharedRoots.stream()
+                        .noneMatch(root -> root.groupId().equals(swt.groupId())
+                                && root.artifactId().equals(swt.artifactId()))) {
+                    sharedRoots.add(swt);
+                    exclusions.put(swt, Set.of("*:*"));
+                }
+            }
+        }
         return new Plan(List.copyOf(sharedRoots), exclusions);
+    }
+
+    static boolean isHopUi(final Coordinates coordinates) {
+        return HOP.equals(coordinates.groupId())
+                && "hop-ui".equals(coordinates.artifactId())
+                && (coordinates.type() == null || "jar".equals(coordinates.type()));
     }
 
     // Plugin ZIPs already contain these provided dependencies in lib/core.

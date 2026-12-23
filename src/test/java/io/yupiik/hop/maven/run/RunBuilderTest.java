@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.yupiik.hop.maven.distribution.ArchivePackager.Format;
+import io.yupiik.hop.maven.distribution.SecureUnzip;
 import io.yupiik.hop.maven.resolve.ArtifactResolver;
 import io.yupiik.hop.maven.resolve.Coordinates;
 import java.io.File;
@@ -34,6 +36,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import javax.xml.xpath.XPathFactory;
@@ -70,9 +73,38 @@ class RunBuilderTest {
     Path tmp;
 
     @Test
-    void runsTheBundledHopVersion() throws Exception {
-        // Same default as BuildRunMojo; RunBuilder.Request itself always takes a concrete version.
-        smoke(Const.getHopVersion());
+    void runsHop220ProjectsWithMinimalUi() throws Exception {
+        final var version = "2.20.0";
+        final var bundle = smoke(version);
+        assertTrimmedClasspath(bundle.root(), version);
+
+        final var caller = bundle.caller();
+        final var project = Files.createDirectory(caller.resolve("external project"));
+        Files.copy(caller.resolve(WORKFLOW), project.resolve("project workflow.hwf"));
+        final var conf = bundle.root().resolve("conf/hop-config.json");
+        final var runConfiguration = Path.of("metadata/workflow-run-configuration/local.json");
+        Files.createDirectories(project.resolve(runConfiguration).getParent());
+        Files.copy(conf.getParent().resolve(runConfiguration), project.resolve(runConfiguration));
+        final var originalConfig = Files.readString(conf);
+        final var environment = Files.writeString(caller.resolve("test environment.json"), "{}");
+        final var projectOutput = launch(
+                bundle.root().resolve("bin/launch.sh"),
+                caller,
+                bundle.path(),
+                0,
+                "--project-locations",
+                "smoke=" + project,
+                "--environments",
+                "smoke-test=smoke:" + environment,
+                "-e",
+                "smoke-test",
+                "-f",
+                "${PROJECT_HOME}/project workflow.hwf",
+                "-r",
+                "local");
+        assertTrue(projectOutput.contains("Starting action [Mark success]"), projectOutput);
+        assertFalse(projectOutput.contains("Unexpected error registering jar plugin"), projectOutput);
+        assertEquals(originalConfig, Files.readString(conf));
     }
 
     @Test
@@ -81,8 +113,9 @@ class RunBuilderTest {
     }
 
     @Test
-    void keepsUiAndSwtWithoutDesktopDependencies() throws Exception {
-        final var version = "2.20.0";
+    void preservesExplicitUiRuntimeAndProjectExclusions() throws Exception {
+        final var version = Const.getHopVersion();
+        final var ui = Coordinates.of("org.apache.hop:hop-ui:" + version);
         final var output = tmp.resolve("ui-compatibility-bundle");
         try (var client =
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build()) {
@@ -91,14 +124,17 @@ class RunBuilderTest {
                             output,
                             version,
                             null,
+                            List.of(ui),
+                            Map.of(ui, Set.of("org.apache.xmlgraphics:*")),
                             List.of(),
-                            List.of(Coordinates.of("org.apache.hop:hop-ui:" + version)),
                             List.of(),
                             List.of(),
                             Map.of(),
                             Map.of(),
                             null,
-                            defaultCoreExclusions()));
+                            defaultCoreExclusions().stream()
+                                    .filter(selector -> !"xmlgraphics-commons".equals(selector))
+                                    .toList()));
         }
         final var classpath = Files.readAllLines(output.resolve("bin/classpath"));
         assertTrue(classpath.contains("lib/core/hop-ui-" + version + ".jar"), classpath::toString);
@@ -123,7 +159,7 @@ class RunBuilderTest {
         }
     }
 
-    private void smoke(final String version) throws Exception {
+    private SmokeBundle smoke(final String version) throws Exception {
         final var caller = Files.createDirectory(tmp.resolve("caller directory"));
         Files.createDirectory(caller.resolve("flow files"));
         final var pipeline = Files.writeString(caller.resolve(PIPELINE), """
@@ -156,23 +192,27 @@ class RunBuilderTest {
                 """);
 
         final var output = tmp.resolve("build-output");
+        final var archive = tmp.resolve("runner.zip");
         try (var client =
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build()) {
             new RunBuilder(resolver(client), new RunPluginArchive(), new RunLauncher(), new RunOutput(), ignored -> {})
-                    .build(new RunBuilder.Request(
-                            output,
-                            version,
-                            null,
-                            List.of(),
-                            List.of(),
-                            List.of(),
-                            List.of(pipeline, workflow),
-                            Map.of(),
-                            Map.of(),
-                            null,
-                            defaultCoreExclusions()));
+                    .build(
+                            new RunBuilder.Request(
+                                    output,
+                                    version,
+                                    null,
+                                    List.of(),
+                                    List.of(),
+                                    List.of(),
+                                    List.of(pipeline, workflow),
+                                    Map.of(),
+                                    Map.of(),
+                                    null,
+                                    defaultCoreExclusions()),
+                            Map.of(Format.ZIP, archive));
         }
-        final var relocated = Files.move(output, tmp.resolve("relocated Hop " + version));
+        final var relocated = tmp.resolve("relocated Hop " + version);
+        SecureUnzip.unzip(archive, relocated, false);
         final var launcher = relocated.resolve("bin/launch.sh");
         assertTrue(Files.isExecutable(launcher), launcher::toString);
         assertTrue(Files.isRegularFile(relocated.resolve("conf/hop-config.json")));
@@ -198,36 +238,47 @@ class RunBuilderTest {
 
         final var failureOutput = launch(launcher, caller, path, 1, "-f", "missing pipeline.hpl", "-r", "local");
         assertTrue(failureOutput.contains("missing pipeline.hpl"), failureOutput);
+        return new SmokeBundle(relocated, caller, path);
+    }
+
+    private record SmokeBundle(Path root, Path caller, Path path) {}
+
+    private static void assertTrimmedClasspath(final Path bundle, final String version) throws IOException {
+        final var classpath = Files.readAllLines(bundle.resolve("bin/classpath"));
+        assertTrue(classpath.contains("lib/core/hop-ui-" + version + ".jar"), classpath::toString);
+        assertTrue(classpath.stream().anyMatch(entry -> entry.startsWith("lib/core/org.eclipse.swt.")));
+        assertFalse(classpath.stream().anyMatch(entry -> entry.startsWith("lib/core/org.eclipse.swt-")));
+        assertFalse(
+                classpath.stream()
+                        .anyMatch(entry -> entry.matches("lib/core/(jediterm-|pty4j-|xmlgraphics-commons-).*")),
+                classpath::toString);
+        assertTrue(classpath.stream().anyMatch(entry -> entry.startsWith("lib/core/jetty-util-")));
+        assertFalse(
+                classpath.stream().anyMatch(entry -> entry.matches("lib/core/(grpc-|jersey-|hk2-|jetty-(?!util-)).*")),
+                classpath::toString);
+        assertFalse(
+                classpath.stream()
+                        .anyMatch(
+                                entry -> entry.matches(
+                                        "lib/core/(batik-|xml-apis-ext-|commonmark-|commons-vfs2-jackrabbit|jackrabbit-|maven-|picocli-codegen-|rhino-|jakarta\\.xml\\.ws-api-).*")),
+                classpath::toString);
+        for (final var kept : List.of(
+                "picocli",
+                "commons-compress",
+                "snappy-java",
+                "httpclient5",
+                "webservices-api",
+                "jakarta.xml.soap-api")) {
+            assertTrue(
+                    classpath.stream().anyMatch(entry -> entry.startsWith("lib/core/" + kept + "-")),
+                    classpath::toString);
+        }
     }
 
     private static void assertBundle(final Path bundle, final String version) throws IOException {
         final var classpath = Files.readAllLines(bundle.resolve("bin/classpath"));
         assertTrue(classpath.contains("lib/core/hop-core-" + version + ".jar"), classpath::toString);
         assertTrue(classpath.contains("lib/core/hop-engine-" + version + ".jar"), classpath::toString);
-        if ("2.20.0".equals(version)) {
-            assertTrue(classpath.stream().anyMatch(entry -> entry.startsWith("lib/core/jetty-util-")));
-            assertFalse(
-                    classpath.stream()
-                            .anyMatch(entry -> entry.matches("lib/core/(grpc-|jersey-|hk2-|jetty-(?!util-)).*")),
-                    classpath::toString);
-            assertFalse(
-                    classpath.stream()
-                            .anyMatch(
-                                    entry -> entry.matches(
-                                            "lib/core/(batik-|xml-apis-ext-|commonmark-|commons-vfs2-jackrabbit|jackrabbit-|maven-|picocli-codegen-|rhino-|jakarta\\.xml\\.ws-api-).*")),
-                    classpath::toString);
-            for (final var kept : List.of(
-                    "picocli",
-                    "commons-compress",
-                    "snappy-java",
-                    "httpclient5",
-                    "webservices-api",
-                    "jakarta.xml.soap-api")) {
-                assertTrue(
-                        classpath.stream().anyMatch(entry -> entry.startsWith("lib/core/" + kept + "-")),
-                        classpath::toString);
-            }
-        }
         for (final var entry : classpath) {
             assertTrue(entry.startsWith("lib/core/") && Files.isRegularFile(bundle.resolve(entry)), entry);
         }
@@ -242,9 +293,7 @@ class RunBuilderTest {
             final var unexpected = tree.filter(Files::isRegularFile)
                     .map(path -> path.getFileName().toString())
                     .filter(name -> name.endsWith(".zip")
-                            || name.startsWith("hop-ui")
-                            || name.startsWith("hop-gui")
-                            || name.contains("swt")
+                            || (!"2.20.0".equals(version) && (name.startsWith("hop-ui") || name.contains("swt")))
                             || name.equals("mvn")
                             || name.equals("mvn.cmd"))
                     .toList();
