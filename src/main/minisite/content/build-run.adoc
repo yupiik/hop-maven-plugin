@@ -36,7 +36,7 @@ Extract an archive to a directory of your choice and run `bin/launch.sh` from th
 | `bin/classpath` | One bundle-relative shared JAR per line, in classpath order.
 | `bin/main-class` | `org.apache.hop.run.HopRun`.
 | `lib/core/` | Shared runtime dependencies (including Hop core and engine).
-| `lib/plugins/` | Selected plugins, with private JARs under each plugin's `lib/`.
+| `lib/plugins/` | The default Projects plugin (when available) and selected plugins, with private JARs under each plugin's `lib/`.
 | `lib/jdbc/` | JDBC drivers and their runtime dependencies.
 | `conf/` | Logging, Hop configuration, and metadata for `local` pipeline and workflow run configurations.
 |===
@@ -65,7 +65,24 @@ Put configuration changes in the overlay; rebuilds refuse to overwrite unrelated
 The goal follows statically resolvable local child workflows and pipelines for plugin inference; it does not copy those files into the bundle.
 Set `projectHome` to resolve `${PROJECT_HOME}` references; it is not a runtime project registration.
 For dynamic or external references, list the additional files or declare their plugins explicitly.
-Project, environment, database, and other metadata-driven plugins are not inferred.
+The runner includes the Projects plugin ZIP for the selected Hop version by default, enabling HopRun's project and environment options.
+If the ZIP is not available for that version (for example, 2.17.0), the build warns and continues without the default plugin.
+An explicit plugin coordinate for `org.apache.hop:hop-misc-projects` replaces the default and must match the selected Hop version.
+For Hop 2.20.x, when Projects is the only reason to include `hop-ui`, the runner adds only `hop-ui.jar` and the SWT JAR declared by Hop, without their transitive dependencies.
+Hop 2.20 links SWT classes during headless startup without opening a display.
+Other Hop release lines do not get this workaround automatically.
+If you explicitly select `hop-ui` in `libraries`, `plugins`, or through `projectDependencyScopes`, it is added to the shared classpath with its runtime dependencies, subject to configured exclusions.
+The goal does not copy your project or environment files; deploy them separately and pass their locations to HopRun.
+For example, with Hop 2.20.0, register a local project for one invocation:
+
+[source,bash]
+----
+target/hop/run/bin/launch.sh --project-locations example=/path/to/project -j example -f '${PROJECT_HOME}/load.hpl' -r local
+----
+
+When a project is active, its metadata must provide the requested run configuration (in this example, `local`).
+
+Database and other metadata-driven plugins are not inferred.
 To infer plugins from a directory, set `sourceFolder` and optionally `includes`, `excludes`, and `recursive`, as for `hop:render` and `hop:generate-doc`.
 Setting `includes` or `excludes` without `sourceFolder` scans the project directory; otherwise there is no directory scan by default.
 The filters apply to the directory scan, not to files explicitly listed in `hopFiles`.
@@ -87,7 +104,7 @@ The named policies `grpc`, `jetty`, and `jersey` preserve libraries needed by kn
 
 Exclusions cut matching branches before Maven mediates versions, below `hop-core` and `hop-engine` except for the three dedicated UI selectors.
 An artifact still comes in through any other retained path, including explicitly configured libraries or plugin dependencies.
-When `hop-ui` is an explicit library root, `jediterm-` and `pty4j` cut its embedded terminal branches, including Kotlin and JNA dependencies that have no other retained path.
+When `hop-ui` is a shared library root, `jediterm-` and `pty4j` cut its embedded terminal branches, including Kotlin and JNA dependencies that have no other retained path.
 The `xmlgraphics-commons` selector cuts the XML Graphics dependency below `hop-ui` unless documentation is needed.
 These three selectors do not remove `hop-ui` or SWT, or affect other library roots.
 The standalone JAX-WS API is redundant with Metro's copy; the Metro bundle and standalone SOAP API stay for compatibility with plugin consumers.

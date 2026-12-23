@@ -33,6 +33,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.apache.maven.model.Build;
@@ -218,6 +220,40 @@ class BuildMojoScratchTest {
         dependency.setType(type);
         dependency.setScope(scope);
         return dependency;
+    }
+
+    @Test
+    void packagesProjectsWithoutUiOrSwtAfterHop220() throws Exception {
+        final var version = "2.21.0";
+        final var repo = tmp.resolve("repo");
+        final var group = repo.resolve("org/apache/hop");
+        for (final var module : List.of("hop-core", "hop-engine", "hop-misc-projects")) {
+            final var directory = Files.createDirectories(group.resolve(module).resolve(version));
+            final var projects = "hop-misc-projects".equals(module);
+            final var artifact = directory.resolve(module + "-" + version + (projects ? ".zip" : ".jar"));
+            try (final var out = new ZipOutputStream(Files.newOutputStream(artifact))) {
+                out.putNextEntry(new ZipEntry(projects ? "plugins/misc/projects/marker.txt" : "content.txt"));
+                out.closeEntry();
+            }
+        }
+        final var resolver = newResolver(repo);
+        final var mojo = new BuildRunMojo() {
+            @Override
+            protected ArtifactResolver newResolver() {
+                return resolver;
+            }
+        };
+        mojo.project = new MavenProject(new Model());
+        final var output = tmp.resolve("runner");
+        setRunnerParameter(mojo, "outputDirectory", output.toFile());
+        setRunnerParameter(mojo, "hopVersion", version);
+        mojo.execute();
+
+        assertTrue(Files.isRegularFile(output.resolve("lib/plugins/misc/projects/marker.txt")));
+        try (final var tree = Files.walk(output)) {
+            assertFalse(tree.map(path -> path.getFileName().toString())
+                    .anyMatch(name -> name.startsWith("hop-ui") || name.contains("swt")));
+        }
     }
 
     @Test

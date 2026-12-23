@@ -69,7 +69,7 @@ public class RunBuilder {
             final Consumer<String> warning) {
         this.resolver = resolver;
         this.artifacts = new RunArtifacts();
-        this.pluginResolver = new RunPluginResolver(resolver, artifacts);
+        this.pluginResolver = new RunPluginResolver(resolver, artifacts, warning);
         this.dependencyExclusions = new DependencyExclusions();
         this.archives = archives;
         this.launcher = launcher;
@@ -192,7 +192,7 @@ public class RunBuilder {
         sharedRoots.addAll(request.libraries());
         final var dependencies = dependencyExclusions.plan(
                 resolver,
-                request.coreExclusions(),
+                request,
                 sharedRoots,
                 plugins.stream().map(Plugin::coordinates).toList(),
                 diagrams);
@@ -212,6 +212,9 @@ public class RunBuilder {
             }
         }
         for (final var plugin : plugins) {
+            if (DependencyExclusions.isHopUi(plugin.coordinates())) {
+                continue;
+            }
             if (plugin.archive() != null) {
                 archives.install(plugin.archive(), stage, plugin.coordinates());
             } else {

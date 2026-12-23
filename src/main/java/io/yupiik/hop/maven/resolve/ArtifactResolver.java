@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import org.eclipse.aether.AbstractForwardingRepositorySystemSession;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.RepositorySystemSession;
@@ -243,15 +244,33 @@ public class ArtifactResolver {
 
     /** Reads explicitly selected provided dependencies from the effective artifact descriptor. */
     public List<Coordinates> providedDependencies(final Coordinates root, final Set<String> modules) {
+        return directDependencies(root, dependency -> {
+            final var artifact = dependency.getArtifact();
+            return "provided".equals(dependency.getScope())
+                    && modules.contains(artifact.getGroupId() + ':' + artifact.getArtifactId());
+        });
+    }
+
+    /** Reads direct compile/runtime dependencies in the given group with a matching artifact ID prefix. */
+    public List<Coordinates> directRuntimeDependencies(
+            final Coordinates root, final String groupId, final String artifactIdPrefix) {
+        return directDependencies(root, dependency -> {
+            final var artifact = dependency.getArtifact();
+            return RUNTIME_SCOPES.contains(dependency.getScope())
+                    && groupId.equals(artifact.getGroupId())
+                    && artifact.getArtifactId().startsWith(artifactIdPrefix);
+        });
+    }
+
+    private List<Coordinates> directDependencies(final Coordinates root, final Predicate<Dependency> filter) {
         try {
             return system
                     .readArtifactDescriptor(
                             session, new ArtifactDescriptorRequest(root.toArtifact("jar", ""), repositories, null))
                     .getDependencies()
                     .stream()
-                    .filter(dependency -> "provided".equals(dependency.getScope()))
+                    .filter(filter)
                     .map(Dependency::getArtifact)
-                    .filter(artifact -> modules.contains(artifact.getGroupId() + ':' + artifact.getArtifactId()))
                     .map(artifact -> new Coordinates(
                             artifact.getGroupId(),
                             artifact.getArtifactId(),
@@ -260,7 +279,7 @@ public class ArtifactResolver {
                             artifact.getClassifier()))
                     .toList();
         } catch (final ArtifactDescriptorException e) {
-            throw new IllegalStateException("Unable to read provided dependencies of " + root, e);
+            throw new IllegalStateException("Unable to read direct dependencies of " + root, e);
         }
     }
 
